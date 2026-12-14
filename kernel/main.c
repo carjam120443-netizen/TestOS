@@ -12,8 +12,8 @@ static char input[100];static unsigned ilen;static char logbuf[6][64];static uns
 static inline void outb(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p));}
 static inline uint8_t inb(uint16_t p){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p));return v;}
 static void serial_init(void){outb(0x3f9,0);outb(0x3fb,0x80);outb(0x3f8,3);outb(0x3f9,0);outb(0x3fb,3);outb(0x3fa,0xc7);outb(0x3fc,0x0b);}
-static void serial(const char*s){while(*s){while(!(inb(0x3fd)&32)){}outb(0x3f8,(uint8_t)*s++);}}
-static void serial_hex(uint32_t v){static const char h[]="0123456789ABCDEF";for(int i=7;i>=0;i--){while(!(inb(0x3fd)&32)){}outb(0x3f8,(uint8_t)h[(v>>(i*4))&15]);}}
+static void serial(const char*s){while(*s)outb(0x3f8,(uint8_t)*s++);}
+static void serial_hex(uint32_t v){static const char h[]="0123456789ABCDEF";for(int i=7;i>=0;i--)outb(0x3f8,(uint8_t)h[(v>>(i*4))&15]);}
 static void serial_num(const char*s,uint32_t v){serial(s);serial_hex(v);serial("\n");}
 static uint32_t color(uint8_t r,uint8_t g,uint8_t b){return((uint32_t)r<<rs)|((uint32_t)g<<gs)|((uint32_t)b<<bs);}
 static void px(int x,int y,uint32_t c){if(x>=0&&y>=0&&(uint32_t)x<sw&&(uint32_t)y<sh)fb[(uint32_t)y*(pitch/4)+(uint32_t)x]=c;}

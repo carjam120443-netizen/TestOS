@@ -122,19 +122,154 @@ static void calculate(const char *s) {
     if (result > INT64_MAX || result < INT64_MIN) { write("Error: result overflow.\n"); return; }
     write("= "); print_int((int64_t)result); putc_console('\n');
 }
-static void run_command(char *cmd) {
-    const char *p = skip_space(cmd);
-    if (!*p) return;
+#define VAR_COUNT 8u
+#define VAR_NAME_SIZE 16u
+#define VAR_VALUE_SIZE 64u
+
+typedef struct {
+    char name[VAR_NAME_SIZE];
+    char value[VAR_VALUE_SIZE];
+    int used;
+} shell_var;
+
+static shell_var variables[VAR_COUNT];
+
+static int is_name_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+static int is_name_char(char c) {
+    return is_name_start(c) || (c >= '0' && c <= '9');
+}
+static int name_equal(const char *a, const char *b, size_t length) {
+    size_t i = 0;
+    while (i < length && a[i] && a[i] == b[i]) ++i;
+    return i == length && b[i] == '\0';
+}
+static const char *get_variable(const char *name, size_t length) {
+    for (size_t i = 0; i < VAR_COUNT; ++i)
+        if (variables[i].used && name_equal(variables[i].name, name, length))
+            return variables[i].value;
+    return "";
+}
+static int set_variable(const char *name, size_t name_length, const char *value, size_t value_length) {
+    if (!name_length || name_length >= VAR_NAME_SIZE || value_length >= VAR_VALUE_SIZE) {
+        write("Variable name or value is too long.\n");
+        return 1;
+    }
+    size_t slot = VAR_COUNT;
+    for (size_t i = 0; i < VAR_COUNT; ++i) {
+        if (variables[i].used && name_equal(variables[i].name, name, name_length)) {
+            slot = i;
+            break;
+        }
+        if (!variables[i].used && slot == VAR_COUNT) slot = i;
+    }
+    if (slot == VAR_COUNT) {
+        write("Variable table is full.\n");
+        return 1;
+    }
+    for (size_t i = 0; i < name_length; ++i) variables[slot].name[i] = name[i];
+    variables[slot].name[name_length] = '\0';
+    for (size_t i = 0; i < value_length; ++i) variables[slot].value[i] = value[i];
+    variables[slot].value[value_length] = '\0';
+    variables[slot].used = 1;
+    return 0;
+}
+static void echo_text(const char *s) {
+    char quote = 0;
+    while (*s) {
+        if ((*s == '"' || *s == '\'') && (!quote || quote == *s)) {
+            quote = quote ? 0 : *s;
+            ++s;
+            continue;
+        }
+        if (*s == '$' && quote != '\'') {
+            ++s;
+            if (*s == '{') ++s;
+            const char *name = s;
+            if (is_name_start(*s)) {
+                while (is_name_char(*s)) ++s;
+                size_t length = (size_t)(s - name);
+                write(get_variable(name, length));
+            }
+            if (*s == '}' && s > name) ++s;
+            else if (*s == '{') ++s;
+            continue;
+        }
+        putc_console(*s++);
+    }
+    putc_console('\n');
+}
+static int execute_command(char *cmd) {
+    char *p = (char *)skip_space(cmd);
+    size_t length = 0;
+    if (!*p) return 0;
+
+    if (is_name_start(*p)) {
+        char *name = p;
+        while (is_name_char(*p)) ++p;
+        length = (size_t)(p - name);
+        if (*p == '=') {
+            ++p;
+            char *value = p;
+            size_t value_length = 0;
+            if (*p == '"' || *p == '\'') {
+                char quote = *p++;
+                value = p;
+                while (*p && *p != quote) ++p;
+                if (*p != quote || *skip_space(p + (*p != '\0'))) {
+                    write("Invalid variable assignment.\n");
+                    return 1;
+                }
+                value_length = (size_t)(p - value);
+            } else {
+                while (*p && !space(*p)) ++p;
+                value_length = (size_t)(p - value);
+                if (*skip_space(p)) {
+                    write("Invalid variable assignment.\n");
+                    return 1;
+                }
+            }
+            return set_variable(name, length, value, value_length);
+        }
+    }
+
+    p = (char *)skip_space(cmd);
     if (p[0]=='e' && p[1]=='c' && p[2]=='h' && p[3]=='o' && (!p[4] || space(p[4]))) {
-        write(skip_space(p + 4)); putc_console('\n');
+        echo_text((const char *)skip_space(p + 4));
     } else if (p[0]=='c' && p[1]=='a' && p[2]=='l' && p[3]=='c' && p[4]=='u' &&
                p[5]=='l' && p[6]=='a' && p[7]=='t' && p[8]=='e' && (!p[9] || space(p[9]))) {
         calculate(p + 9);
     } else if (p[0]=='h' && p[1]=='e' && p[2]=='l' && p[3]=='p' && !p[4]) {
-        write("Commands: help, clear, echo, calculate\nExample: calculate 12 + 30\n");
+        write("Commands: help, clear, echo, calculate, NAME=VALUE\n");
+        write("Example: myname=\"carson\" && echo \"hi $myname\"\n");
     } else if (p[0]=='c' && p[1]=='l' && p[2]=='e' && p[3]=='a' && p[4]=='r' && !p[5]) {
         clear_screen();
-    } else write("Unknown command. Type 'help'.\n");
+    } else {
+        write("Unknown command. Type 'help'.\n");
+        return 1;
+    }
+    return 0;
+}
+static int execute_line(char *line) {
+    char *segment = line;
+    char quote = 0;
+    for (char *p = line; ; ++p) {
+        if ((*p == '"' || *p == '\'') && (!quote || quote == *p)) {
+            quote = quote ? 0 : *p;
+        }
+        if ((!*p || (!quote && p[0] == '&' && p[1] == '&'))) {
+            char end = *p;
+            *p = '\0';
+            if (execute_command(segment)) return 1;
+            if (!end) break;
+            p[1] = '\0';
+            segment = p + 2;
+            ++p;
+        }
+        if (!*p) break;
+    }
+    return 0;
 }
 
 static const char normal[128] = {
@@ -173,7 +308,7 @@ static void shell(void) {
             }
             if (c == '\n') {
                 putc_console('\n'); command[length] = '\0';
-                run_command(command); length = 0; break;
+                execute_line(command); length = 0; break;
             }
             if (length < CMD_SIZE - 1) { command[length++] = c; putc_console(c); }
         }

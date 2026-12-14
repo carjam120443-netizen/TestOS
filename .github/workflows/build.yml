@@ -1,0 +1,86 @@
+name: TestOS build
+
+on:
+  push:
+    branches:
+      - main
+      - "bootstrap/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out TestOS
+        uses: actions/checkout@v4
+
+      - name: Install build and emulator dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            binutils \
+            grub-pc-bin \
+            grub-common \
+            xorriso \
+            mtools \
+            qemu-system-x86
+
+      - name: Validate Multiboot2 kernel
+        run: make check
+
+      - name: Build bootable ISO
+        run: make iso
+
+      - name: Smoke-test boot in QEMU
+        shell: bash
+        run: |
+          set +e
+          timeout 12s qemu-system-x86_64 \
+            -machine pc \
+            -m 512M \
+            -cdrom build/testos.iso \
+            -vga std \
+            -display none \
+            -monitor none \
+            -serial file:build/serial.log \
+            -no-reboot \
+            -no-shutdown
+          qemu_status=$?
+          set -e
+
+          # QEMU is expected to keep running because the kernel halts in a loop.
+          if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
+            echo "QEMU exited unexpectedly with status $qemu_status"
+            cat build/serial.log || true
+            exit 1
+          fi
+
+          echo "----- TestOS serial output -----"
+          cat build/serial.log
+
+          grep -Fq "TestOS: entering graphics desktop" build/serial.log
+          grep -Fq "TestOS WM: desktop ready" build/serial.log
+
+      - name: Upload bootable ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: testos-x86_64-iso
+          path: build/testos.iso
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload serial boot log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testos-serial-log
+          path: build/serial.log
+          if-no-files-found: ignore
+          retention-days: 14

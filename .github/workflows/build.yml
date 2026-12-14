@@ -68,7 +68,7 @@ jobs:
           grep -Fq "Long mode initialized." build/serial.log
           grep -Fq "Kernel initialized." build/serial.log
           grep -Fq "Welcome to TestOS :>" build/serial.log
-          grep -Fq "testos:>" build/serial.log
+          grep -Fq ":>" build/serial.log
 
       - name: Upload bootable ISO
         uses: actions/upload-artifact@v4

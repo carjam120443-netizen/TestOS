@@ -102,25 +102,26 @@ static void print_int(int64_t value) {
     do { digits[count++] = (char)('0' + n % 10u); n /= 10u; } while (n);
     while (count) putc_console(digits[--count]);
 }
-static void calculate(const char *s) {
+static int calculate(const char *s) {
     int64_t a, b; const char *p = skip_space(s);
-    if (!parse_int(&p, &a)) { write("Usage: calculate 12 + 30\n"); return; }
+    if (!parse_int(&p, &a)) { write("Usage: calculate 12 + 30\n"); return 1; }
     p = skip_space(p); char op = *p++;
     if (op != '+' && op != '-' && op != '*' && op != '/') {
-        write("Use +, -, * or /.\n"); return;
+        write("Use +, -, * or /.\n"); return 1;
     }
     p = skip_space(p);
     if (!parse_int(&p, &b) || *skip_space(p)) {
-        write("Usage: calculate 12 + 30\n"); return;
+        write("Usage: calculate 12 + 30\n"); return 1;
     }
-    if (op == '/' && b == 0) { write("Error: division by zero.\n"); return; }
+    if (op == '/' && b == 0) { write("Error: division by zero.\n"); return 1; }
     __int128 result;
     if (op == '+') result = (__int128)a + b;
     else if (op == '-') result = (__int128)a - b;
     else if (op == '*') result = (__int128)a * b;
     else result = (a == INT64_MIN && b == -1) ? (__int128)INT64_MAX + 1 : a / b;
-    if (result > INT64_MAX || result < INT64_MIN) { write("Error: result overflow.\n"); return; }
+    if (result > INT64_MAX || result < INT64_MIN) { write("Error: result overflow.\n"); return 1; }
     write("= "); print_int((int64_t)result); putc_console('\n');
+    return 0;
 }
 #define VAR_COUNT 8u
 #define VAR_NAME_SIZE 16u
@@ -239,7 +240,7 @@ static int execute_command(char *cmd) {
         echo_text((const char *)skip_space(p + 4));
     } else if (p[0]=='c' && p[1]=='a' && p[2]=='l' && p[3]=='c' && p[4]=='u' &&
                p[5]=='l' && p[6]=='a' && p[7]=='t' && p[8]=='e' && (!p[9] || space(p[9]))) {
-        calculate(p + 9);
+        return calculate(p + 9);
     } else if (p[0]=='h' && p[1]=='e' && p[2]=='l' && p[3]=='p' && !p[4]) {
         write("Commands: help, clear, echo, calculate, NAME=VALUE\n");
         write("Example: myname=\"carson\" && echo \"hi $myname\"\n");

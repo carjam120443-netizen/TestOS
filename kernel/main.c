@@ -18,6 +18,19 @@ static inline uint8_t inb(uint16_t port) {
     __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
     return value;
 }
+static void update_cursor(void) {
+    uint16_t position = (uint16_t)(row * WIDTH + col);
+    outb(0x3D4, 0x0F);
+    outb(0x3D5, (uint8_t)(position & 0xFF));
+    outb(0x3D4, 0x0E);
+    outb(0x3D5, (uint8_t)(position >> 8));
+}
+static void enable_cursor(void) {
+    outb(0x3D4, 0x0A);
+    uint8_t start = inb(0x3D5);
+    outb(0x3D4, 0x0A);
+    outb(0x3D5, (uint8_t)(start & (uint8_t)~0x20u));
+}
 static void serial_init(void) {
     outb(COM1 + 1, 0); outb(COM1 + 3, 0x80);
     outb(COM1, 3); outb(COM1 + 1, 0);
@@ -41,6 +54,7 @@ static void putc_console(char c) {
         serial_putc('\r'); serial_putc('\n');
         col = 0;
         if (++row >= HEIGHT) scroll();
+        update_cursor();
         return;
     }
     if (c == '\b') {
@@ -49,16 +63,19 @@ static void putc_console(char c) {
         else if (row) { --row; col = WIDTH - 1; }
         else return;
         VGA[row * WIDTH + col] = (uint16_t)(' ' | 0x0F00);
+        update_cursor();
         return;
     }
     serial_putc(c);
     VGA[row * WIDTH + col] = (uint16_t)((uint8_t)c | 0x0F00);
     if (++col >= WIDTH) { col = 0; if (++row >= HEIGHT) scroll(); }
+    update_cursor();
 }
 static void write(const char *s) { while (*s) putc_console(*s++); }
 static void clear_screen(void) {
     for (size_t i = 0; i < WIDTH * HEIGHT; ++i) VGA[i] = (uint16_t)(' ' | 0x0F00);
     row = col = 0;
+    update_cursor();
 }
 static int space(char c) { return c == ' ' || c == '\t'; }
 static const char *skip_space(const char *s) { while (space(*s)) ++s; return s; }
@@ -163,7 +180,7 @@ static void shell(void) {
     }
 }
 void kernel_main(uint32_t boot_magic, uint32_t multiboot_info_address) {
-    serial_init(); clear_screen();
+    serial_init(); enable_cursor(); clear_screen();
     write("TestOS x86_64\n------------------------------\n");
     if (boot_magic == MB2_MAGIC) write("Multiboot2 handoff received.\n");
     else write("WARNING: unexpected boot protocol magic.\n");

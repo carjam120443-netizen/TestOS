@@ -11,7 +11,7 @@ ISO := $(BUILD)/testos.iso
 
 CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-stack-protector -fno-pic -fno-pie -fno-builtin \
-          -m64 -mno-red-zone -mcmodel=kernel
+          -m64 -mno-red-zone -mcmodel=small
 ASFLAGS := -m64 -ffreestanding -fno-pic -fno-pie
 LDFLAGS := -nostdlib -z max-page-size=0x1000 -T linker.ld
 

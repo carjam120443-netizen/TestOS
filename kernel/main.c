@@ -1,327 +1,36 @@
-#include <stddef.h>
 #include <stdint.h>
-
-#define MB2_MAGIC 0x36d76289u
-#define COM1 0x3F8u
-#define VGA ((volatile uint16_t *)0xB8000)
-#define WIDTH 80u
-#define HEIGHT 25u
-#define CMD_SIZE 128u
-
-static size_t row, col;
-
-static inline void outb(uint16_t port, uint8_t value) {
-    __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
-}
-static inline uint8_t inb(uint16_t port) {
-    uint8_t value;
-    __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
-static void update_cursor(void) {
-    uint16_t position = (uint16_t)(row * WIDTH + col);
-    outb(0x3D4, 0x0F);
-    outb(0x3D5, (uint8_t)(position & 0xFF));
-    outb(0x3D4, 0x0E);
-    outb(0x3D5, (uint8_t)(position >> 8));
-}
-static void enable_cursor(void) {
-    outb(0x3D4, 0x0A);
-    uint8_t start = inb(0x3D5);
-    outb(0x3D4, 0x0A);
-    outb(0x3D5, (uint8_t)(start & (uint8_t)~0x20u));
-}
-static void serial_init(void) {
-    outb(COM1 + 1, 0); outb(COM1 + 3, 0x80);
-    outb(COM1, 3); outb(COM1 + 1, 0);
-    outb(COM1 + 3, 3); outb(COM1 + 2, 0xC7); outb(COM1 + 4, 0x0B);
-}
-static void serial_putc(char c) {
-    while ((inb(COM1 + 5) & 0x20u) == 0) __asm__ volatile ("pause");
-    outb(COM1, (uint8_t)c);
-}
-static void scroll(void) {
-    for (size_t y = 1; y < HEIGHT; ++y)
-        for (size_t x = 0; x < WIDTH; ++x)
-            VGA[(y - 1) * WIDTH + x] = VGA[y * WIDTH + x];
-    for (size_t x = 0; x < WIDTH; ++x)
-        VGA[(HEIGHT - 1) * WIDTH + x] = (uint16_t)(' ' | 0x0F00);
-    row = HEIGHT - 1;
-}
-static void putc_console(char c) {
-    if (c == '\r') return;
-    if (c == '\n') {
-        serial_putc('\r'); serial_putc('\n');
-        col = 0;
-        if (++row >= HEIGHT) scroll();
-        update_cursor();
-        return;
-    }
-    if (c == '\b') {
-        serial_putc('\b'); serial_putc(' '); serial_putc('\b');
-        if (col) --col;
-        else if (row) { --row; col = WIDTH - 1; }
-        else return;
-        VGA[row * WIDTH + col] = (uint16_t)(' ' | 0x0F00);
-        update_cursor();
-        return;
-    }
-    serial_putc(c);
-    VGA[row * WIDTH + col] = (uint16_t)((uint8_t)c | 0x0F00);
-    if (++col >= WIDTH) { col = 0; if (++row >= HEIGHT) scroll(); }
-    update_cursor();
-}
-static void write(const char *s) { while (*s) putc_console(*s++); }
-static void clear_screen(void) {
-    for (size_t i = 0; i < WIDTH * HEIGHT; ++i) VGA[i] = (uint16_t)(' ' | 0x0F00);
-    row = col = 0;
-    update_cursor();
-}
-static int space(char c) { return c == ' ' || c == '\t'; }
-static const char *skip_space(const char *s) { while (space(*s)) ++s; return s; }
-
-static int parse_int(const char **s, int64_t *out) {
-    const char *p = *s;
-    int negative = 0, digits = 0;
-    uint64_t n = 0;
-    if (*p == '-') { negative = 1; ++p; }
-    else if (*p == '+') ++p;
-    while (*p >= '0' && *p <= '9') {
-        n = n * 10u + (uint64_t)(*p - '0');
-        ++p; digits = 1;
-    }
-    if (!digits || n > (uint64_t)INT64_MAX + (uint64_t)negative) return 0;
-    *out = negative ? (n == (uint64_t)INT64_MAX + 1u ? INT64_MIN : -(int64_t)n) : (int64_t)n;
-    *s = p;
-    return 1;
-}
-static void print_int(int64_t value) {
-    char digits[24]; size_t count = 0; uint64_t n;
-    if (value < 0) { putc_console('-'); n = (uint64_t)(-(value + 1)) + 1u; }
-    else n = (uint64_t)value;
-    do { digits[count++] = (char)('0' + n % 10u); n /= 10u; } while (n);
-    while (count) putc_console(digits[--count]);
-}
-static int calculate(const char *s) {
-    int64_t a, b; const char *p = skip_space(s);
-    if (!parse_int(&p, &a)) { write("Usage: calculate 12 + 30\n"); return 1; }
-    p = skip_space(p); char op = *p++;
-    if (op != '+' && op != '-' && op != '*' && op != '/') {
-        write("Use +, -, * or /.\n"); return 1;
-    }
-    p = skip_space(p);
-    if (!parse_int(&p, &b) || *skip_space(p)) {
-        write("Usage: calculate 12 + 30\n"); return 1;
-    }
-    if (op == '/' && b == 0) { write("Error: division by zero.\n"); return 1; }
-    __int128 result;
-    if (op == '+') result = (__int128)a + b;
-    else if (op == '-') result = (__int128)a - b;
-    else if (op == '*') result = (__int128)a * b;
-    else result = (a == INT64_MIN && b == -1) ? (__int128)INT64_MAX + 1 : a / b;
-    if (result > INT64_MAX || result < INT64_MIN) { write("Error: result overflow.\n"); return 1; }
-    write("= "); print_int((int64_t)result); putc_console('\n');
-    return 0;
-}
-#define VAR_COUNT 8u
-#define VAR_NAME_SIZE 16u
-#define VAR_VALUE_SIZE 64u
-
-typedef struct {
-    char name[VAR_NAME_SIZE];
-    char value[VAR_VALUE_SIZE];
-    int used;
-} shell_var;
-
-static shell_var variables[VAR_COUNT];
-
-static int is_name_start(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-static int is_name_char(char c) {
-    return is_name_start(c) || (c >= '0' && c <= '9');
-}
-static int name_equal(const char *a, const char *b, size_t length) {
-    size_t i = 0;
-    while (i < length && a[i] && a[i] == b[i]) ++i;
-    return i == length && b[i] == '\0';
-}
-static const char *get_variable(const char *name, size_t length) {
-    for (size_t i = 0; i < VAR_COUNT; ++i)
-        if (variables[i].used && name_equal(variables[i].name, name, length))
-            return variables[i].value;
-    return "";
-}
-static int set_variable(const char *name, size_t name_length, const char *value, size_t value_length) {
-    if (!name_length || name_length >= VAR_NAME_SIZE || value_length >= VAR_VALUE_SIZE) {
-        write("Variable name or value is too long.\n");
-        return 1;
-    }
-    size_t slot = VAR_COUNT;
-    for (size_t i = 0; i < VAR_COUNT; ++i) {
-        if (variables[i].used && name_equal(variables[i].name, name, name_length)) {
-            slot = i;
-            break;
-        }
-        if (!variables[i].used && slot == VAR_COUNT) slot = i;
-    }
-    if (slot == VAR_COUNT) {
-        write("Variable table is full.\n");
-        return 1;
-    }
-    for (size_t i = 0; i < name_length; ++i) variables[slot].name[i] = name[i];
-    variables[slot].name[name_length] = '\0';
-    for (size_t i = 0; i < value_length; ++i) variables[slot].value[i] = value[i];
-    variables[slot].value[value_length] = '\0';
-    variables[slot].used = 1;
-    return 0;
-}
-static void echo_text(const char *s) {
-    char quote = 0;
-    while (*s) {
-        if ((*s == '"' || *s == '\'') && (!quote || quote == *s)) {
-            quote = quote ? 0 : *s;
-            ++s;
-            continue;
-        }
-        if (*s == '$' && quote != '\'') {
-            ++s;
-            if (*s == '{') ++s;
-            const char *name = s;
-            if (is_name_start(*s)) {
-                while (is_name_char(*s)) ++s;
-                size_t length = (size_t)(s - name);
-                write(get_variable(name, length));
-            }
-            if (*s == '}' && s > name) ++s;
-            else if (*s == '{') ++s;
-            continue;
-        }
-        putc_console(*s++);
-    }
-    putc_console('\n');
-}
-static int execute_command(char *cmd) {
-    char *p = (char *)skip_space(cmd);
-    size_t length = 0;
-    if (!*p) return 0;
-
-    if (is_name_start(*p)) {
-        char *name = p;
-        while (is_name_char(*p)) ++p;
-        length = (size_t)(p - name);
-        if (*p == '=') {
-            ++p;
-            char *value = p;
-            size_t value_length = 0;
-            if (*p == '"' || *p == '\'') {
-                char quote = *p++;
-                value = p;
-                while (*p && *p != quote) ++p;
-                if (*p != quote || *skip_space(p + (*p != '\0'))) {
-                    write("Invalid variable assignment.\n");
-                    return 1;
-                }
-                value_length = (size_t)(p - value);
-            } else {
-                while (*p && !space(*p)) ++p;
-                value_length = (size_t)(p - value);
-                if (*skip_space(p)) {
-                    write("Invalid variable assignment.\n");
-                    return 1;
-                }
-            }
-            return set_variable(name, length, value, value_length);
-        }
-    }
-
-    p = (char *)skip_space(cmd);
-    if (p[0]=='e' && p[1]=='c' && p[2]=='h' && p[3]=='o' && (!p[4] || space(p[4]))) {
-        echo_text((const char *)skip_space(p + 4));
-    } else if (p[0]=='c' && p[1]=='a' && p[2]=='l' && p[3]=='c' && p[4]=='u' &&
-               p[5]=='l' && p[6]=='a' && p[7]=='t' && p[8]=='e' && (!p[9] || space(p[9]))) {
-        return calculate(p + 9);
-    } else if (p[0]=='h' && p[1]=='e' && p[2]=='l' && p[3]=='p' && !p[4]) {
-        write("Commands: help, clear, echo, calculate, NAME=VALUE\n");
-        write("Example: myname=\"carson\" && echo \"hi $myname\"\n");
-    } else if (p[0]=='c' && p[1]=='l' && p[2]=='e' && p[3]=='a' && p[4]=='r' && !p[5]) {
-        clear_screen();
-    } else {
-        write("Unknown command. Type 'help'.\n");
-        return 1;
-    }
-    return 0;
-}
-static int execute_line(char *line) {
-    char *segment = line;
-    char quote = 0;
-    for (char *p = line; ; ++p) {
-        if ((*p == '"' || *p == '\'') && (!quote || quote == *p)) {
-            quote = quote ? 0 : *p;
-        }
-        if ((!*p || (!quote && p[0] == '&' && p[1] == '&'))) {
-            char end = *p;
-            *p = '\0';
-            if (execute_command(segment)) return 1;
-            if (!end) break;
-            p[1] = '\0';
-            segment = p + 2;
-            ++p;
-        }
-        if (!*p) break;
-    }
-    return 0;
-}
-
-static const char normal[128] = {
- [0x02]='1',[0x03]='2',[0x04]='3',[0x05]='4',[0x06]='5',[0x07]='6',[0x08]='7',[0x09]='8',[0x0A]='9',[0x0B]='0',
- [0x0C]='-',[0x0D]='=',[0x0E]='\b',[0x10]='q',[0x11]='w',[0x12]='e',[0x13]='r',[0x14]='t',[0x15]='y',[0x16]='u',[0x17]='i',[0x18]='o',[0x19]='p',
- [0x1A]='[',[0x1B]=']',[0x1C]='\n',[0x1E]='a',[0x1F]='s',[0x20]='d',[0x21]='f',[0x22]='g',[0x23]='h',[0x24]='j',[0x25]='k',[0x26]='l',
- [0x27]=';',[0x28]='\'',[0x29]='`',[0x2B]='\\',[0x2C]='z',[0x2D]='x',[0x2E]='c',[0x2F]='v',[0x30]='b',[0x31]='n',[0x32]='m',
- [0x33]=',',[0x34]='.',[0x35]='/',[0x39]=' '
-};
-static const char shifted[128] = {
- [0x02]='!',[0x03]='@',[0x04]='#',[0x05]='$',[0x06]='%',[0x07]='^',[0x08]='&',[0x09]='*',[0x0A]='(',[0x0B]=')',
- [0x0C]='_',[0x0D]='+',[0x0E]='\b',[0x10]='Q',[0x11]='W',[0x12]='E',[0x13]='R',[0x14]='T',[0x15]='Y',[0x16]='U',[0x17]='I',[0x18]='O',[0x19]='P',
- [0x1A]='{',[0x1B]='}',[0x1C]='\n',[0x1E]='A',[0x1F]='S',[0x20]='D',[0x21]='F',[0x22]='G',[0x23]='H',[0x24]='J',[0x25]='K',[0x26]='L',
- [0x27]=':',[0x28]='"',[0x29]='~',[0x2B]='|',[0x2C]='Z',[0x2D]='X',[0x2E]='C',[0x2F]='V',[0x30]='B',[0x31]='N',[0x32]='M',
- [0x33]='<',[0x34]='>',[0x35]='?',[0x39]=' '
-};
-static uint8_t read_scancode(void) {
-    while ((inb(0x64) & 1u) == 0) __asm__ volatile ("pause");
-    return inb(0x60);
-}
-static void shell(void) {
-    char command[CMD_SIZE]; size_t length = 0; int shift = 0;
-    write("Type 'help' for commands.\n");
-    for (;;) {
-        write(":> ");
-        for (;;) {
-            uint8_t scan = read_scancode();
-            if (scan == 0x2A || scan == 0x36) { shift = 1; continue; }
-            if (scan == 0xAA || scan == 0xB6) { shift = 0; continue; }
-            if (scan & 0x80u) continue;
-            char c = shift ? shifted[scan] : normal[scan];
-            if (!c) continue;
-            if (c == '\b') {
-                if (length) { --length; putc_console('\b'); }
-                continue;
-            }
-            if (c == '\n') {
-                putc_console('\n'); command[length] = '\0';
-                execute_line(command); length = 0; break;
-            }
-            if (length < CMD_SIZE - 1) { command[length++] = c; putc_console(c); }
-        }
-    }
-}
-void kernel_main(uint32_t boot_magic, uint32_t multiboot_info_address) {
-    serial_init(); enable_cursor(); clear_screen();
-    write("TestOS x86_64\n------------------------------\n");
-    if (boot_magic == MB2_MAGIC) write("Multiboot2 handoff received.\n");
-    else write("WARNING: unexpected boot protocol magic.\n");
-    write("Long mode initialized.\nIdentity-mapped first 1 GiB.\nKernel initialized.\n");
-    write("Welcome to TestOS :>\n\n");
-    (void)multiboot_info_address;
-    shell();
-}
+#include <stddef.h>
+#define MAGIC 0x36d76289u
+#define MW 1920u
+#define MH 1200u
+typedef struct {uint32_t type,size;} tag;
+typedef struct {uint32_t type,size;uint64_t address;uint32_t pitch,width,height;uint8_t bpp,kind;uint16_t reserved;uint8_t rp,rs,gp,gs,bp,bs;} fbtag;
+typedef struct {int x,y,w,h,open,min,max,rx,ry,rw,rh,kind;char title[20];} win;
+static volatile uint32_t *fb;static uint32_t sw,sh,pitch,rs,gs,bs;
+static win w[2];static int focus=0,drag=-1,resize=-1,dx,dy,mx=400,my=300,left;
+static char input[100];static unsigned ilen;static char logbuf[6][64];static unsigned logs;
+static inline void outb(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p));}
+static inline uint8_t inb(uint16_t p){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p));return v;}
+static void serial(const char*s){while(*s){while(!(inb(0x3fd)&32)){}outb(0x3f8,(uint8_t)*s++);}}
+static uint32_t color(uint8_t r,uint8_t g,uint8_t b){return((uint32_t)r<<rs)|((uint32_t)g<<gs)|((uint32_t)b<<bs);}
+static void px(int x,int y,uint32_t c){if(x>=0&&y>=0&&(uint32_t)x<sw&&(uint32_t)y<sh)fb[(uint32_t)y*(pitch/4)+(uint32_t)x]=c;}
+static void fill(int x,int y,int a,int b,uint32_t c){for(int j=0;j<b;j++)for(int i=0;i<a;i++)px(x+i,y+j,c);}
+static void ln(int x,int y,int xx,int yy,uint32_t c){int n=(xx-x);if(n<0)n=-n;int m=yy-y;if(m<0)m=-m;if(m>n)n=m;if(!n){px(x,y,c);return;}for(int i=0;i<=n;i++)px(x+(xx-x)*i/n,y+(yy-y)*i/n,c);}
+static const uint8_t glyph[36][5]={
+{14,17,17,31,17},{30,17,30,17,30},{14,17,16,17,14},{30,17,17,17,30},{31,16,30,16,31},{31,16,30,16,16},{14,17,16,19,14},{17,17,31,17,17},{14,4,4,4,14},{7,2,2,18,12},{17,18,28,18,17},{16,16,16,16,31},{17,27,21,17,17},{17,25,21,19,17},{14,17,17,17,14},{30,17,30,16,16},{14,17,17,19,15},{30,17,30,18,17},{15,16,14,1,30},{31,4,4,4,4},{17,17,17,17,14},{17,17,17,10,4},{17,17,21,27,17},{17,10,4,10,17},{17,10,4,4,4},{31,2,4,8,31},
+{14,17,19,21,14},{4,12,4,4,14},{14,17,2,8,31},{30,1,6,1,30},{2,6,10,31,2},{31,16,30,1,30},{14,16,30,17,14},{31,1,2,4,4},{14,17,14,17,14},{14,17,15,1,14}};
+static void ch(int x,int y,char c,uint32_t col){if(c>='a'&&c<='z')c-=32;int n=-1;if(c>='A'&&c<='Z')n=c-'A';if(c>='0'&&c<='9')n=26+c-'0';if(n>=0){for(int a=0;a<5;a++)for(int b=0;b<5;b++)if(glyph[n][a]&(1u<<(4-b)))px(x+a,y+b+1,col);return;}if(c==':'){px(x+2,y+2,col);px(x+2,y+5,col);}else if(c=='-')fill(x,y+3,5,1,col);else if(c=='_')fill(x,y+6,5,1,col);else if(c=='>'){px(x,y+1,col);px(x+2,y+3,col);px(x,y+5,col);}else if(c=='.')px(x+2,y+6,col);else if(c=='/')ln(x,y+6,x+4,y,col);else if(c=='X'){ln(x,y,x+4,y+6,col);ln(x+4,y,x,y+6,col);}else if(c=='='){fill(x,y+2,5,1,col);fill(x,y+5,5,1,col);}else if(c=='!'){fill(x+2,y,1,4,col);px(x+2,y+6,col);}}
+static void txt(int x,int y,const char*s,uint32_t c){while(*s){ch(x,y,*s++,c);x+=7;}}
+static void wallpaper(void){for(uint32_t y=0;y<sh;y++)fill(0,(int)y,(int)sw,1,color((uint8_t)(12+y*15/sh),(uint8_t)(10+y*9/sh),(uint8_t)(38+y*50/sh)));for(unsigned i=0;i<120;i++)px((int)((i*7919u+31u)%sw),(int)((i*3571u+19u)%(sh*2/3)),color(220,214,255));int cx=(int)sw*3/4,cy=(int)sh/4,r=(int)sh/13;for(int y=-r;y<=r;y++)for(int x=-r;x<=r;x++)if(x*x+y*y<=r*r)px(cx+x,cy+y,color(240,226,255));for(uint32_t x=0;x<sw;x++){int y=(int)(sh*0.58)+(int)((x*17u+x*x/53u)%(sh/9u+1));ln((int)x,y,(int)x,(int)sh,color(37,28,77));}for(uint32_t x=0;x<sw;x++){int y=(int)(sh*0.70)+(int)((x*29u+x*x/37u)%(sh/7u+1));ln((int)x,y,(int)x,(int)sh,color(16,24,55));}fill(0,(int)(sh*3/4),(int)sw,(int)sh/4,color(14,30,63));}
+static void addlog(const char*s){for(int i=5;i>0;i--)for(int j=0;j<64;j++)logbuf[i][j]=logbuf[i-1][j];unsigned i=0;while(s[i]&&i<63){logbuf[0][i]=s[i];i++;}logbuf[0][i]=0;if(logs<6)logs++;}
+static void drawwin(int i){win*a=&w[i];if(!a->open||a->min)return;uint32_t edge=color(150,126,225),body=color(24,25,43),bar=i==focus?color(83,56,143):color(48,42,76);fill(a->x-2,a->y-2,a->w+4,a->h+4,edge);fill(a->x,a->y,a->w,a->h,body);fill(a->x,a->y,a->w,24,bar);txt(a->x+8,a->y+8,a->title,color(255,255,255));fill(a->x+a->w-62,a->y+4,18,16,color(68,58,99));txt(a->x+a->w-58,a->y+9,"-",color(255,255,255));fill(a->x+a->w-40,a->y+4,18,16,color(68,58,99));fill(a->x+a->w-35,a->y+8,8,8,color(255,255,255));fill(a->x+a->w-18,a->y+4,14,16,color(150,48,83));txt(a->x+a->w-15,a->y+9,"X",color(255,255,255));if(!a->kind){txt(a->x+12,a->y+38,"TESTOS SHELL",color(180,160,255));for(unsigned k=0;k<logs;k++)txt(a->x+12,a->y+58+(int)k*13,logbuf[logs-1-k],color(225,222,240));fill(a->x+8,a->y+a->h-27,a->w-16,18,color(39,39,62));txt(a->x+14,a->y+a->h-22,":>",color(190,165,255));txt(a->x+32,a->y+a->h-22,input,color(255,255,255));}else{txt(a->x+18,a->y+52,"EXPERIMENTAL X86 64 OS",color(235,225,255));txt(a->x+18,a->y+78,"DEBUG WINDOW MANAGER",color(185,170,225));txt(a->x+18,a->y+110,"DRAG TITLE BAR TO MOVE",color(225,225,240));txt(a->x+18,a->y+130,"DRAG CORNER TO RESIZE",color(225,225,240));txt(a->x+18,a->y+150,"MINIMIZE MAXIMIZE CLOSE",color(225,225,240));}}
+static void draw(void){wallpaper();fill(0,0,(int)sw,26,color(13,12,28));txt(12,9,"TESTOS / DEBUG DESKTOP",color(230,222,255));drawwin(0);drawwin(1);fill(0,(int)sh-34,(int)sw,34,color(13,12,30));txt(12,(int)sh-21,"TESTOS",color(230,220,255));for(int i=0;i<2;i++)if(w[i].open){fill(104+i*120,(int)sh-28,110,23,i==focus?color(86,61,141):color(43,39,68));txt(111+i*120,(int)sh-21,w[i].title,color(245,240,255));}fill(mx,my,8,2,color(255,255,255));fill(mx+3,my-3,2,8,color(255,255,255));}
+static void raise(int i){focus=i;win t=w[i];for(int j=i;j<1;j++)w[j]=w[j+1];w[1]=t;focus=1;}
+static int hit(int x,int y){for(int i=1;i>=0;i--)if(w[i].open&&!w[i].min&&x>=w[i].x&&x<w[i].x+w[i].w&&y>=w[i].y&&y<w[i].y+w[i].h)return i;return -1;}
+static void mouse_event(int x,int y,int down){int press=down&&!left;left=down;if(press){if(y>=(int)sh-34){int i=(x-104)/120;if(x>=104&&i>=0&&i<2&&w[i].open){w[i].min=0;raise(i);}return;}int i=hit(x,y);if(i<0){if(x<130&&y>30){w[0].open=1;w[0].min=0;raise(0);}return;}raise(i);win*a=&w[focus];int rx=x-a->x,ry=y-a->y;if(ry<24&&rx>=a->w-20){a->open=0;return;}if(ry<24&&rx>=a->w-44){if(!a->max){a->rx=a->x;a->ry=a->y;a->rw=a->w;a->rh=a->h;a->x=8;a->y=32;a->w=(int)sw-16;a->h=(int)sh-72;a->max=1;}else{a->x=a->rx;a->y=a->ry;a->w=a->rw;a->h=a->rh;a->max=0;}return;}if(ry<24&&rx>=a->w-66){a->min=1;return;}if(rx>a->w-16&&ry>a->h-16){resize=focus;return;}if(ry<24){drag=focus;dx=rx;dy=ry;}}else if(!down){drag=-1;resize=-1;}}
+static void init(void){w[0]=(win){40,55,510,350,1,0,0,40,55,510,350,0,"TERMINAL"};w[1]=(win){180,125,390,245,1,1,0,180,125,390,245,1,"ABOUT TESTOS"};focus=0;addlog("TESTOS DEBUG TERMINAL");addlog("TYPE HELP FOR COMMANDS");}
+static void mouse_setup(void){outb(0x64,0xa8);outb(0x64,0x20);uint8_t s=inb(0x60);outb(0x64,0x60);outb(0x60,s|2);outb(0x64,0xd4);outb(0x60,0xf4);}
+static const char keymap[128]={[2]='1',[3]='2',[4]='3',[5]='4',[6]='5',[7]='6',[8]='7',[9]='8',[10]='9',[11]='0',[12]='-',[13]='=',[14]='\b',[16]='q',[17]='w',[18]='e',[19]='r',[20]='t',[21]='y',[22]='u',[23]='i',[24]='o',[25]='p',[26]='[',[27]=']',[28]='\n',[30]='a',[31]='s',[32]='d',[33]='f',[34]='g',[35]='h',[36]='j',[37]='k',[38]='l',[39]=';',[40]='\'',[43]='\\',[44]='z',[45]='x',[46]='c',[47]='v',[48]='b',[49]='n',[50]='m',[51]=',',[52]='.',[53]='/',[57]=' '};
+static void shellkey(char c){if(c=='\b'){if(ilen)input[--ilen]=0;}else if(c=='\n'){input[ilen]=0;addlog(input);if(input[0]=='h')addlog("HELP CLEAR ECHO CALCULATE");else if(input[0]=='e'&&input[1]=='c')addlog(input+5);else if(input[0])addlog("COMMAND NOT IMPLEMENTED");ilen=0;input[0]=0;}else if(c>=32&&c<127&&ilen<98){input[ilen++]=c;input[ilen]=0;}}
+static void loop(void){uint8_t p[3];unsigned n=0;for(;;){if((inb(0x64)&1)&& (inb(0x64)&0x20)){uint8_t b=inb(0x60);if(n==0&&(b&8)==0)continue;p[n++]=b;if(n==3){n=0;mx+=(int8_t)p[1];my-=(int8_t)p[2];if(mx<0)mx=0;if(my<26)my=26;if(mx>=(int)sw)mx=(int)sw-1;if(my>=(int)sh)my=(int)sh-1;mouse_event(mx,my,p[0]&1);if(drag>=0){w[drag].x=mx-dx;w[drag].y=my-dy;}if(resize>=0){w[resize].w=mx-w[resize].x;w[resize].h=my-w[resize].y;if(w[resize].w<180)w[resize].w=180;if(w[resize].h<110)w[resize].h=110;}draw();}}else if((inb(0x64)&1)&&!(inb(0x64)&0x20)){uint8_t b=inb(0x60);if(!(b&128)){char c=keymap[b];if(c&&focus==1&&w[1].kind==0&&!w[1].min){shellkey(c);draw();}}}__asm__ volatile("pause");}}
+void kernel_main(uint32_t magic,uint32_t addr){serial("TestOS: entering graphics desktop\n");if(magic!=MAGIC)for(;;)__asm__ volatile("hlt");uint8_t*p=(uint8_t*)(uintptr_t)addr;uint32_t total=*(uint32_t*)p;fbtag*f=0;for(uint32_t o=8;o+8<=total;){tag*t=(tag*)(p+o);if(!t->type)break;if(t->type==8&&t->size>=32){f=(fbtag*)t;break;}if(t->size<8)break;o=(o+t->size+7)&~7u;}if(!f||f->kind!=1||f->bpp!=32||f->width<640||f->height<480||f->width>MW||f->height>MH||f->pitch<f->width*4) {serial("TestOS: unsupported framebuffer\n");for(;;)__asm__ volatile("hlt");}fb=(volatile uint32_t*)(uintptr_t)f->address;sw=f->width;sh=f->height;pitch=f->pitch;rs=f->rp;gs=f->gp;bs=f->bp;outb(0x64,0xae);mouse_setup();init();draw();serial("TestOS WM: desktop ready\n");loop();}

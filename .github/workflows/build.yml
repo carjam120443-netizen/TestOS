@@ -67,7 +67,7 @@ jobs:
           grep -Fq "TestOS x86_64" build/serial.log
           grep -Fq "Long mode initialized." build/serial.log
           grep -Fq "Kernel initialized." build/serial.log
-          grep -Fq "Welcome to the experiment." build/serial.log
+          grep -Fq "Welcome to TestOS :>" build/serial.log
           grep -Fq "testos:>" build/serial.log
 
       - name: Upload bootable ISO

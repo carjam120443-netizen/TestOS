@@ -142,7 +142,7 @@ static void shell(void) {
     char command[CMD_SIZE]; size_t length = 0; int shift = 0;
     write("Type 'help' for commands.\n");
     for (;;) {
-        write("testos:> ");
+        write(":> ");
         for (;;) {
             uint8_t scan = read_scancode();
             if (scan == 0x2A || scan == 0x36) { shift = 1; continue; }
